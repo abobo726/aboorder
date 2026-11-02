@@ -27,7 +27,7 @@ input:focus,select:focus,textarea:focus{border-color:#2563eb;outline:none}
 table{border-collapse:collapse;width:100%;min-width:1320px}th{background:#f9fafb;font-weight:bold;font-size:14px;padding:12px;text-align:left;border-bottom:1px solid #ddd;white-space:nowrap}
 td{padding:10px;border-bottom:1px solid #eee;vertical-align:top}tr:hover td{background:#fafafa}
 .group-input{width:140px}.name-input{width:100px}.amount-input,.topup-input{width:85px;text-align:right}.method-select{width:95px}.row-select{width:18px;height:18px;cursor:pointer}.note-input{width:170px;min-height:50px;resize:vertical}
-.products{min-width:380px}.product-item{display:flex;align-items:center;gap:5px;margin-bottom:5px}.product-check{width:18px;height:18px;flex-shrink:0;cursor:pointer}.product-name{width:200px}.quantity{width:55px}.product-name.arrived{text-decoration:line-through;opacity:.5}
+.products{min-width:500px}.product-item{display:flex;align-items:center;gap:5px;margin-bottom:5px;flex-wrap:wrap}.product-check{width:18px;height:18px;flex-shrink:0;cursor:pointer}.product-name{width:165px}.quantity{width:55px}.unit-price{width:85px;text-align:right}.product-subtotal{min-width:90px;text-align:right;font-size:12px;color:#555}.product-name.arrived{text-decoration:line-through;opacity:.5}
 .delete-product{border:0;background:none;color:#ef4444;font-size:18px;padding:0 4px}.add-product{border:0;background:none;color:#2563eb;padding:4px 0;font-size:13px}
 .empty{text-align:center;padding:50px;color:#999}.bottom-buttons{margin-top:18px;display:flex;gap:8px;flex-wrap:wrap}.file-input{display:none}
 .small-help{font-size:13px;color:#666;line-height:1.6}.warning{color:#b45309}.ok{color:#15803d}
@@ -71,7 +71,7 @@ td{padding:10px;border-bottom:1px solid #eee;vertical-align:top}tr:hover td{back
       <button id="clearFilterBtn" type="button" class="btn">清除篩選</button>
     </div>
     <div class="table-box"><div class="table-scroll"><table>
-      <thead><tr><th style="width:48px;text-align:center"><input id="selectVisibleOrders" type="checkbox" title="全選目前篩選結果"></th><th style="width:60px;text-align:center">操作</th><th>開團名稱</th><th>買家姓名</th><th>商品明細<br><small style="font-weight:normal;color:#888">已到貨可個別勾選</small></th><th>總金額</th><th>付款狀態</th><th>二補金額</th><th>物流方式</th><th>備註說明</th></tr></thead>
+      <thead><tr><th style="width:48px;text-align:center"><input id="selectVisibleOrders" type="checkbox" title="全選目前篩選結果"></th><th style="width:60px;text-align:center">操作</th><th>開團名稱</th><th>買家姓名</th><th>商品明細<br><small style="font-weight:normal;color:#888">已到貨可個別勾選</small></th><th>訂單總額（自動）</th><th>付款狀態</th><th>二補金額</th><th>物流方式</th><th>備註說明</th></tr></thead>
       <tbody id="orderTableBody"></tbody>
     </table></div></div>
     <div class="bottom-buttons">
@@ -109,14 +109,16 @@ let isBusy = false;
 let cloudReady = false;
 let remoteRefreshTimer = null;
 
-function createProduct(){return {name:"",quantity:1,isArrived:false};}
+function createProduct(){return {name:"",quantity:1,unitPrice:null,isArrived:false};}
+function productPricesComplete(order){return (order.products||[]).length>0&&(order.products||[]).every(p=>p.unitPrice!==null&&p.unitPrice!==undefined&&p.unitPrice!=="");}
+function calculateOrderAmount(order){return (order.products||[]).reduce((sum,p)=>sum+(Number(p.quantity)||1)*(p.unitPrice===null||p.unitPrice===undefined||p.unitPrice===""?0:Number(p.unitPrice)||0),0);}
 function createOrder(){return {id:"o_"+Date.now()+"_"+Math.random().toString(36).substring(2,8),groupName:"",buyerName:"",products:[createProduct()],amount:0,isPaid:false,topup:0,shipMethod:"7-11",shipCode:"",note:""};}
 function normalizeOrder(order){
   const safe = {...order};
   safe.id = String(safe.id || ("o_"+Date.now()+"_"+Math.random().toString(36).substring(2,8)));
   safe.groupName = String(safe.groupName || "");
   safe.buyerName = String(safe.buyerName || "");
-  safe.products = Array.isArray(safe.products) ? safe.products.map(p=>({name:String(p?.name||""),quantity:Math.max(1,Number(p?.quantity)||1),isArrived:p?.isArrived===true})) : [createProduct()];
+  safe.products = Array.isArray(safe.products) ? safe.products.map(p=>({name:String(p?.name||""),quantity:Math.max(1,Number(p?.quantity)||1),unitPrice:(p?.unitPrice===null||p?.unitPrice===undefined||p?.unitPrice==="")?null:Math.max(0,Number(p.unitPrice)||0),isArrived:p?.isArrived===true})) : [createProduct()];
   if(!safe.products.length) safe.products=[createProduct()];
   safe.amount = Number(safe.amount)||0;
   safe.isPaid = safe.isPaid===true || safe.isPaid==="true" || safe.isPaid===1;
@@ -228,10 +230,13 @@ function renderTable(){
     const tr=document.createElement("tr");
     let productHTML='<div class="products">';
     (order.products||[]).forEach((p,i)=>{
+      const lineTotal=p.unitPrice===null?null:(Number(p.quantity)||1)*(Number(p.unitPrice)||0);
       productHTML+=`<div class="product-item">
         <input type="checkbox" class="product-check" ${p.isArrived?"checked":""} aria-label="商品到貨" data-action="toggle-arrived" data-id="${escapeHTML(order.id)}" data-index="${i}">
         <input type="text" class="product-name ${p.isArrived?"arrived":""}" value="${escapeHTML(p.name)}" placeholder="商品名稱" data-action="product-field" data-field="name" data-id="${escapeHTML(order.id)}" data-index="${i}">
-        <input type="number" class="quantity" value="${Number(p.quantity)||1}" min="1" data-action="product-field" data-field="quantity" data-id="${escapeHTML(order.id)}" data-index="${i}">
+        <span style="font-size:12px;color:#777">數量</span><input type="number" class="quantity" value="${Number(p.quantity)||1}" min="1" data-action="product-field" data-field="quantity" data-id="${escapeHTML(order.id)}" data-index="${i}">
+        <span style="font-size:12px;color:#777">單價</span><input type="number" class="unit-price" value="${p.unitPrice===null?"":Number(p.unitPrice)}" min="0" placeholder="未填" data-action="product-field" data-field="unitPrice" data-id="${escapeHTML(order.id)}" data-index="${i}">
+        <span class="product-subtotal">小計：${lineTotal===null?"待填單價":"$"+lineTotal.toLocaleString()}</span>
         <button type="button" class="delete-product" title="刪除此商品" data-action="remove-product" data-id="${escapeHTML(order.id)}" data-index="${i}">×</button>
       </div>`;
     });
@@ -242,7 +247,7 @@ function renderTable(){
       <td><input type="text" class="group-input" value="${escapeHTML(order.groupName)}" placeholder="開團名稱" data-action="field" data-field="groupName" data-id="${escapeHTML(order.id)}"></td>
       <td><input type="text" class="name-input" value="${escapeHTML(order.buyerName)}" placeholder="姓名" data-action="field" data-field="buyerName" data-id="${escapeHTML(order.id)}"></td>
       <td>${productHTML}</td>
-      <td><input type="number" class="amount-input" value="${Number(order.amount)||0}" min="0" data-action="field" data-field="amount" data-id="${escapeHTML(order.id)}"></td>
+      <td><strong>$${(Number(order.amount)||0).toLocaleString()}</strong>${productPricesComplete(order)?"":'<div style="font-size:11px;color:#b45309;margin-top:4px">商品單價待補齊</div>'}</td>
       <td><select class="method-select" data-action="field" data-field="isPaid" data-id="${escapeHTML(order.id)}">
         <option value="false" ${!order.isPaid?"selected":""}>⬜ 未收款</option><option value="true" ${order.isPaid?"selected":""}>☑️ 已收款</option></select></td>
       <td><input type="number" class="topup-input" value="${Number(order.topup)||0}" min="0" data-action="field" data-field="topup" data-id="${escapeHTML(order.id)}"></td>
@@ -269,7 +274,7 @@ function updateSelectVisibleCheckbox(){
 }
 function selectedOrdersText(orders){
   return orders.map(o=>{
-    const products=(o.products||[]).map(p=>`・${p.name||"（未填商品）"} × ${Number(p.quantity)||1}${p.isArrived?"（已到貨）":"（未到貨）"}`).join("\n")||"・無商品資料";
+    const products=(o.products||[]).map(p=>`・${p.name||"（未填商品）"} × ${Number(p.quantity)||1}｜單價：${p.unitPrice===null?"未填":"$"+(Number(p.unitPrice)||0).toLocaleString()}｜小計：${p.unitPrice===null?"待補":"$"+((Number(p.quantity)||1)*(Number(p.unitPrice)||0)).toLocaleString()}${p.isArrived?"（已到貨）":"（未到貨）"}`).join("\n")||"・無商品資料";
     return `【買家：${o.buyerName||"未填姓名"}】\n開團：${o.groupName||"未命名開團"}\n商品：\n${products}\n總金額：$${(Number(o.amount)||0).toLocaleString()}\n付款狀態：${o.isPaid?"已收款":"未收款"}\n二補金額：$${(Number(o.topup)||0).toLocaleString()}\n物流方式：${o.shipMethod||"未指定"}\n備註：${o.note||"無"}`;
   }).join("\n\n------------------------------\n\n");
 }
@@ -283,7 +288,7 @@ function downloadTextFile(){
 function printSelectedOrders(){
   const orders=getSelectedOrders();if(!orders.length){alert("請先勾選要列印的訂單。");return;}
   const rows=orders.map((o,i)=>{
-    const products=(o.products||[]).map(p=>`<li>${escapeHTML(p.name||"（未填商品）")} × ${Number(p.quantity)||1}　${p.isArrived?"☑ 已到貨":"□ 未到貨"}</li>`).join("");
+    const products=(o.products||[]).map(p=>`<li>${escapeHTML(p.name||"（未填商品）")} × ${Number(p.quantity)||1}　單價：${p.unitPrice===null?"未填":"$"+(Number(p.unitPrice)||0).toLocaleString()}　小計：${p.unitPrice===null?"待補":"$"+((Number(p.quantity)||1)*(Number(p.unitPrice)||0)).toLocaleString()}　${p.isArrived?"☑ 已到貨":"□ 未到貨"}</li>`).join("");
     return `<article class="order"><h2>${i+1}. ${escapeHTML(o.buyerName||"未填姓名")}</h2><p><b>開團：</b>${escapeHTML(o.groupName||"未命名開團")}</p><p><b>商品：</b></p><ul>${products||"<li>無商品資料</li>"}</ul><p><b>總金額：</b>$${(Number(o.amount)||0).toLocaleString()}　 <b>二補：</b>$${(Number(o.topup)||0).toLocaleString()}</p><p><b>付款：</b>${o.isPaid?"已收款":"未收款"}　 <b>物流：</b>${escapeHTML(o.shipMethod||"未指定")}</p><p><b>備註：</b>${escapeHTML(o.note||"無")}</p><p class="packing">□ 已撿貨　 □ 已包裝　 □ 已寄出</p></article>`;
   }).join("");
   const win=window.open("","_blank");if(!win){alert("瀏覽器封鎖了列印視窗，請允許此網站開啟彈出式視窗後再試一次。");return;}
@@ -302,6 +307,7 @@ async function updateField(id,field,value){
 async function addOrder(){
   if(isBusy)return;const o=createOrder();orderList.push(o);updateStats();updateGroupFilter();renderTable();
   await saveOrder(o);
+  window.scrollTo({top:document.body.scrollHeight,behavior:"smooth"});
 }
 async function deleteOrder(id){
   const o=getOrder(id);if(!o)return;
@@ -312,13 +318,17 @@ async function deleteOrder(id){
 async function addProduct(id){const o=getOrder(id);if(!o)return;o.products.push(createProduct());renderTable();await saveOrder(o);}
 async function updateProduct(id,index,field,value){
   const o=getOrder(id);if(!o||!o.products[index])return;
-  o.products[index][field]=field==="quantity"?Math.max(1,Number(value)||1):value;
+  if(field==="quantity")o.products[index][field]=Math.max(1,Number(value)||1);
+  else if(field==="unitPrice")o.products[index][field]=value===""?null:Math.max(0,Number(value)||0);
+  else o.products[index][field]=value;
+  // 舊訂單若尚有未填單價的商品，先保留原總額；全部補齊後才改為自動加總。
+  if(productPricesComplete(o))o.amount=calculateOrderAmount(o);
   renderTable();await saveOrder(o);
 }
 async function toggleProductArrived(id,index){const o=getOrder(id);if(!o||!o.products[index])return;o.products[index].isArrived=!o.products[index].isArrived;renderTable();await saveOrder(o);}
 async function removeProduct(id,index){
   const o=getOrder(id);if(!o)return;if(o.products.length<=1){alert("至少要保留一個商品品項。");return;}
-  o.products.splice(index,1);renderTable();await saveOrder(o);
+  o.products.splice(index,1);if(productPricesComplete(o))o.amount=calculateOrderAmount(o);renderTable();await saveOrder(o);
 }
 function clearFilters(){$("searchInput").value="";$("groupFilter").value="";$("paymentFilter").value="";$("arrivalFilter").value="";renderTable();}
 function exportData(){

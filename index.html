@@ -169,7 +169,7 @@ function orderToRow(order){
 }
 async function fetchCloudOrders(){
   setSyncStatus("正在讀取雲端訂單…");
-  const {data,error}=await supabaseClient.from(TABLE_NAME).select("*").order("id",{ascending:true});
+  const {data,error}=await supabaseClient.from(TABLE_NAME).select("*").order("id",{ascending:false});
   if(error) throw error;
   orderList=(data||[]).map(rowToOrder);
   cloudReady=true;
@@ -305,9 +305,20 @@ async function updateField(id,field,value){
   updateStats();updateGroupFilter();renderTable();await saveOrder(o);
 }
 async function addOrder(){
-  if(isBusy)return;const o=createOrder();orderList.push(o);updateStats();updateGroupFilter();renderTable();
+  if(isBusy)return;
+  const o=createOrder();
+  orderList.unshift(o);
+  // 新增訂單時清除篩選，確保新訂單不會被隱藏。
+  $("searchInput").value="";
+  $("groupFilter").value="";
+  $("paymentFilter").value="";
+  $("arrivalFilter").value="";
+  updateStats();updateGroupFilter();renderTable();
+  const firstRow=$("orderTableBody").querySelector("tr");
+  if(firstRow){
+    firstRow.scrollIntoView({behavior:"smooth",block:"center"});
+  }
   await saveOrder(o);
-  window.scrollTo({top:document.body.scrollHeight,behavior:"smooth"});
 }
 async function deleteOrder(id){
   const o=getOrder(id);if(!o)return;

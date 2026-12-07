@@ -68,7 +68,7 @@ td{padding:10px;border-bottom:1px solid #eee;vertical-align:top}tr:hover td{back
       <select id="groupFilter"><option value="">📦 全部開團</option></select>
       <select id="paymentFilter"><option value="">💰 全部收款</option><option value="paid">☑️ 已收款</option><option value="unpaid">⬜ 未收款</option></select>
       <select id="purchaseFilter"><option value="">🛒 全部購買狀態</option><option value="missing">❌ 含缺貨商品</option><option value="pending">⏳ 含未確認商品</option><option value="bought">✅ 全部已買到</option></select>
-      <select id="arrivalFilter"><option value="">📬 全部到貨</option><option value="arrived">☑️ 全部到貨</option><option value="notArrived">⬜ 尚未全部到貨</option></select>
+      <select id="arrivalFilter" title="已買到的品項都到貨才算到齊；缺貨略過，購買未確認仍待處理。"><option value="">📬 不限到貨狀態</option><option value="arrived">☑️ 全部到貨</option><option value="notArrived">⬜ 尚未全部到貨</option></select>
       <button id="clearFilterBtn" type="button" class="btn">清除篩選</button>
     </div>
     <div class="table-box"><div class="table-scroll"><table>
@@ -223,14 +223,23 @@ function updateGroupFilter(){
   Array.from(groups).sort((a,b)=>a.localeCompare(b,"zh-Hant")).forEach(g=>{const op=document.createElement("option");op.value=g;op.textContent=g;if(g===current)op.selected=true;$("groupFilter").appendChild(op);});
 }
 function escapeHTML(value){return String(value??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#039;");}
-function renderTable(){
-  const body=$("orderTableBody");body.innerHTML="";
+function isOrderFullyArrived(products){
+  // A missing line needs no shipment. An unresolved line still needs attention.
+  return products.some(p=>p.purchaseStatus==="bought")
+    && products.every(p=>p.purchaseStatus==="missing"
+      || (p.purchaseStatus==="bought" && p.isArrived===true));
+}
+function getVisibleOrders(){
   const keyword=$("searchInput").value.toLowerCase().trim(),group=$("groupFilter").value,payment=$("paymentFilter").value,arrival=$("arrivalFilter").value,purchase=$("purchaseFilter").value;
-  const filtered=orderList.filter(o=>{
+  return orderList.filter(o=>{
     const search=[o.buyerName,o.groupName,o.note,...(o.products||[]).map(p=>p.name)].join(" ").toLowerCase();
-    const products=o.products||[],allArrived=products.length>0&&products.every(p=>p.isArrived===true);
+    const products=o.products||[],allArrived=isOrderFullyArrived(products);
     return (!keyword||search.includes(keyword))&&(!group||o.groupName===group)&&(!payment||(payment==="paid"?o.isPaid===true:o.isPaid!==true))&&(!arrival||(arrival==="arrived"?allArrived:!allArrived))&&(!purchase||(purchase==="bought"?products.length>0&&products.every(p=>p.purchaseStatus==="bought"):products.some(p=>(p.purchaseStatus||"pending")===purchase)));
   });
+}
+function renderTable(){
+  const body=$("orderTableBody");body.innerHTML="";
+  const filtered=getVisibleOrders();
   if(!filtered.length){body.innerHTML='<tr><td colspan="10" class="empty">📭 目前沒有符合條件的訂單資料。</td></tr>';updateSelectVisibleCheckbox();return;}
   filtered.forEach(order=>{
     const tr=document.createElement("tr");
@@ -284,12 +293,7 @@ function renderTable(){
 function getSelectedOrders(){return orderList.filter(o=>selectedOrderIds.has(o.id));}
 function updateSelectVisibleCheckbox(){
   const checkbox=$("selectVisibleOrders");if(!checkbox)return;
-  const keyword=$("searchInput").value.toLowerCase().trim(),group=$("groupFilter").value,payment=$("paymentFilter").value,arrival=$("arrivalFilter").value,purchase=$("purchaseFilter").value;
-  const visible=orderList.filter(o=>{
-    const search=[o.buyerName,o.groupName,o.note,...(o.products||[]).map(p=>p.name)].join(" ").toLowerCase();
-    const products=o.products||[],allArrived=products.length>0&&products.every(p=>p.isArrived===true);
-    return (!keyword||search.includes(keyword))&&(!group||o.groupName===group)&&(!payment||(payment==="paid"?o.isPaid===true:o.isPaid!==true))&&(!arrival||(arrival==="arrived"?allArrived:!allArrived))&&(!purchase||(purchase==="bought"?products.length>0&&products.every(p=>p.purchaseStatus==="bought"):products.some(p=>(p.purchaseStatus||"pending")===purchase)));
-  });
+  const visible=getVisibleOrders();
   const count=visible.filter(o=>selectedOrderIds.has(o.id)).length;
   checkbox.checked=visible.length>0&&count===visible.length;
   checkbox.indeterminate=count>0&&count<visible.length;
@@ -462,12 +466,7 @@ function wireEvents(){
   $("exportSelectedTxtBtn").addEventListener("click",downloadTextFile);
   $("printSelectedBtn").addEventListener("click",printSelectedOrders);
   $("selectVisibleOrders").addEventListener("change",e=>{
-    const keyword=$("searchInput").value.toLowerCase().trim(),group=$("groupFilter").value,payment=$("paymentFilter").value,arrival=$("arrivalFilter").value,purchase=$("purchaseFilter").value;
-    const visible=orderList.filter(o=>{
-      const search=[o.buyerName,o.groupName,o.note,...(o.products||[]).map(p=>p.name)].join(" ").toLowerCase();
-      const products=o.products||[],allArrived=products.length>0&&products.every(p=>p.isArrived===true);
-      return (!keyword||search.includes(keyword))&&(!group||o.groupName===group)&&(!payment||(payment==="paid"?o.isPaid===true:o.isPaid!==true))&&(!arrival||(arrival==="arrived"?allArrived:!allArrived))&&(!purchase||(purchase==="bought"?products.length>0&&products.every(p=>p.purchaseStatus==="bought"):products.some(p=>(p.purchaseStatus||"pending")===purchase)));
-    });
+    const visible=getVisibleOrders();
     visible.forEach(o=>e.target.checked?selectedOrderIds.add(o.id):selectedOrderIds.delete(o.id));renderTable();
   });
   $("importCsvBtn").addEventListener("click",()=>$("importFile").click());

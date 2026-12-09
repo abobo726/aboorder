@@ -65,17 +65,25 @@ td{padding:10px;border-bottom:1px solid #eee;vertical-align:top}tr:hover td{back
     </div>
     <div class="filters">
       <input id="searchInput" type="text" placeholder="🔍 搜尋姓名、商品、備註">
+      <select id="archiveView" aria-label="開團結案狀態"><option value="active">進行中</option><option value="archived">已結案</option></select>
       <select id="groupFilter"><option value="">📦 全部開團</option></select>
       <select id="paymentFilter"><option value="">💰 全部收款</option><option value="paid">☑️ 已收款</option><option value="unpaid">⬜ 未收款</option></select>
       <select id="purchaseFilter"><option value="">🛒 全部購買狀態</option><option value="missing">❌ 含缺貨商品</option><option value="pending">⏳ 含未確認商品</option><option value="bought">✅ 全部已買到</option></select>
       <select id="arrivalFilter" title="已買到的品項都到貨才算到齊；缺貨略過，購買未確認仍待處理。"><option value="">📬 不限到貨狀態</option><option value="arrived">☑️ 全部到貨</option><option value="notArrived">⬜ 尚未全部到貨</option></select>
       <button id="clearFilterBtn" type="button" class="btn">清除篩選</button>
     </div>
+    <div class="filters">
+      <button id="archiveGroupBtn" type="button" class="btn btn-gray" disabled>結案選定開團</button>
+      <span class="small-help" id="archiveHelp">選擇開團名稱後，就能封存整團；資料不會刪除。</span>
+    </div>
     <div class="table-box"><div class="table-scroll"><table>
       <thead><tr><th style="width:48px;text-align:center"><input id="selectVisibleOrders" type="checkbox" title="全選目前篩選結果"></th><th style="width:60px;text-align:center">操作</th><th>開團名稱</th><th>買家姓名</th><th>商品明細<br><small style="font-weight:normal;color:#888">購買狀態與到貨可分別設定</small></th><th>首款商品總額（自動）</th><th>首款收款狀態</th><th>二補／尾款明細（到貨後收）</th><th>物流方式</th><th>備註說明</th></tr></thead>
       <tbody id="orderTableBody"></tbody>
     </table></div></div>
     <div class="bottom-buttons">
+      <span id="selectedScope" class="small-help" aria-live="polite">目前畫面勾選 0 筆</span>
+      <button id="clearSelectionBtn" type="button" class="btn btn-gray" disabled>取消所有勾選</button>
+      <button id="deleteSelectedBtn" type="button" class="btn btn-red" disabled>刪除畫面勾選的訂單</button>
       <button id="exportSelectedTxtBtn" type="button" class="btn btn-blue">📝 匯出選取訂單 TXT</button>
       <button id="printSelectedBtn" type="button" class="btn btn-green">🖨️ 列印選取出貨明細</button>
       <button id="exportCsvBtn" type="button" class="btn btn-gray">📥 匯出資料備份</button>
@@ -86,7 +94,7 @@ td{padding:10px;border-bottom:1px solid #eee;vertical-align:top}tr:hover td{back
       <button id="mergeLocalBtn" type="button" class="btn btn-green">☁️ 合併本機舊資料到雲端</button>
       <button id="resetAllBtn" type="button" class="btn btn-red" style="margin-left:auto">⚠️ 清空所有雲端資料</button>
     </div>
-    <p class="small-help">提醒：雲端訂單會與其他已登入使用者共用。合併匯入會保留雲端既有訂單；一般 JSON 復原會先再次確認並取代雲端資料。建議先匯出備份。</p>
+    <p class="small-help">提醒：雲端訂單會與其他已登入使用者共用。合併匯入會保留雲端既有訂單；一般 JSON 復原會先再次確認並取代雲端資料。備份包含進行中和已結案的訂單。建議先匯出備份。</p>
   </section>
 </div>
 
@@ -108,7 +116,20 @@ let selectedOrderIds = new Set();
 let currentUser = null;
 let isBusy = false;
 let cloudReady = false;
-let remoteRefreshTimer = null;
+let pendingSaves = 0;
+const savedRows = new Map(); // Cloud row identity and last observed values; never exported.
+function rememberRow(order, row){
+  savedRows.set(order.id, {dbId:row.id, productText:row["商品明細"], groupName:row["開團名稱"], updatedAt:row["更新時間"]});
+}
+function getViewOrders(){
+  const archived = $("archiveView").value === "archived";
+  return orderList.filter(o=>Boolean(o.archivedAt) === archived);
+}
+function groupKey(order){return order.groupName.trim();}
+function getSelectedGroupOrders(){
+  const group = $("groupFilter").value;
+  return group ? getViewOrders().filter(o=>groupKey(o)===group) : [];
+}
 
 function createProduct(){return {name:"",quantity:1,unitPrice:null,topupUnit:null,purchaseStatus:"pending",isArrived:false};}
 function calculateTopup(order){return (order.products||[]).reduce((sum,p)=>sum+(p.purchaseStatus==="bought"?(Number(p.quantity)||1)*(Number(p.topupUnit)||0):0),0);}
@@ -131,17 +152,26 @@ function normalizeOrder(order){
   safe.shipMethod = String(safe.shipMethod||"7-11");
   safe.shipCode = String(safe.shipCode||"");
   safe.note = String(safe.note||"");
+  safe.archivedAt = typeof safe.archivedAt==="string" && Number.isFinite(Date.parse(safe.archivedAt)) ? safe.archivedAt : "";
   return safe;
 }
 function showLoginStatus(message,isError=false){const el=$("loginStatus");el.textContent=message;el.classList.remove("hidden");el.style.background=isError?"#fef2f2":"#eef2ff";el.style.color=isError?"#991b1b":"#3730a3";}
 function setSyncStatus(message,isError=false){syncStatus.textContent=message;syncStatus.className="small-help "+(isError?"warning":"");}
-function setBusy(value){isBusy=value;["addOrderBtn","exportCsvBtn","importCsvBtn","mergeJsonBtn","mergeLocalBtn","resetAllBtn"].forEach(id=>$(id).disabled=value);$("addOrderBtn").style.opacity=value?".6":"1";}
+function setBusy(value){
+  isBusy=value;
+  ["addOrderBtn","logoutBtn","exportCsvBtn","importCsvBtn","mergeJsonBtn","mergeLocalBtn","resetAllBtn"].forEach(id=>$(id).disabled=value);
+  $("orderTableBody").inert=value;
+  $("addOrderBtn").style.opacity=value?".6":"1";
+  updateSelectVisibleCheckbox();
+}
 function localBackup(){try{localStorage.setItem(STORAGE_KEY,JSON.stringify(orderList));}catch(e){console.warn("本機備份失敗",e);}}
 function formatError(error){return error?.message||String(error||"未知錯誤");}
 function rowToOrder(row){
   let products=[];
   try{products=JSON.parse(row["商品明細"]||"[]");}catch(e){products=[];}
+  if(!Array.isArray(products))products=[];
   return normalizeOrder({
+    archivedAt:products[0]?.aboArchivedAt,
     id:row[LEGACY_ID_COLUMN]||("cloud_"+row.id),
     groupName:row["開團名稱"]||"",
     buyerName:row["買家姓名"]||"",
@@ -162,7 +192,7 @@ function orderToRow(order){
     [LEGACY_ID_COLUMN]:o.id,
     "開團名稱":o.groupName||"(未命名開團)",
     "買家姓名":o.buyerName,
-    "商品明細":JSON.stringify(o.products.map((p,i)=>i===0?{...p,topupPaid:o.topupPaid===true}:p)),
+    "商品明細":JSON.stringify(o.products.map((p,i)=>i===0?{...p,topupPaid:o.topupPaid===true,...(o.archivedAt?{aboArchivedAt:o.archivedAt}:{})}:p)),
     "付款狀態":String(o.isPaid),
     "二補金額":o.topup,
     "物流方式":o.shipMethod,
@@ -175,9 +205,21 @@ function orderToRow(order){
 }
 async function fetchCloudOrders(){
   setSyncStatus("正在讀取雲端訂單…");
-  const {data,error}=await supabaseClient.from(TABLE_NAME).select("*").order("id",{ascending:false});
-  if(error) throw error;
-  orderList=(data||[]).map(rowToOrder);
+  const rows=[];
+  let lastId=null;
+  while(true){
+    let query=supabaseClient.from(TABLE_NAME).select("*").order("id",{ascending:false}).limit(500);
+    if(lastId!==null)query=query.lt("id",lastId);
+    const {data,error}=await query;
+    if(error)throw error;
+    if(!data?.length)break;
+    rows.push(...data);
+    lastId=data[data.length-1].id;
+  }
+  savedRows.clear();
+  orderList=rows.map(row=>{const order=rowToOrder(row);rememberRow(order,row);return order;});
+  const liveIds=new Set(orderList.map(o=>o.id));
+  for(const id of selectedOrderIds)if(!liveIds.has(id))selectedOrderIds.delete(id);
   cloudReady=true;
   localBackup();
   updateStats();updateGroupFilter();renderTable();
@@ -187,10 +229,11 @@ async function upsertOrder(order){
   const row=orderToRow(order);
   const {data,error}=await supabaseClient.from(TABLE_NAME).upsert(row,{onConflict:LEGACY_ID_COLUMN}).select().single();
   if(error) throw error;
-  return rowToOrder(data);
+  const saved=rowToOrder(data);rememberRow(saved,data);return saved;
 }
 async function saveOrder(order){
   if(!currentUser||!cloudReady||isBusy)return;
+  pendingSaves++;updateSelectVisibleCheckbox();
   setSyncStatus("正在儲存變更…");
   try{
     const saved=await upsertOrder(order);
@@ -202,23 +245,112 @@ async function saveOrder(order){
     console.error(error);
     setSyncStatus("雲端儲存失敗："+formatError(error)+"。請確認資料表欄位與 RLS 權限。",true);
     alert("雲端儲存失敗，這次變更仍暫存在目前瀏覽器。\n\n"+formatError(error));
-  }
+  }finally{pendingSaves--;updateSelectVisibleCheckbox();}
 }
-async function deleteCloudOrder(id){
-  const {error}=await supabaseClient.from(TABLE_NAME).delete().eq(LEGACY_ID_COLUMN,id);
-  if(error)throw error;
+function canChangeOrders(){return Boolean(currentUser && cloudReady && !isBusy && !pendingSaves);}
+function openTasks(o){
+  return o.products.some(p=>p.purchaseStatus==="pending" || (p.purchaseStatus==="bought" && !p.isArrived))
+    || (o.amount>0 && !o.isPaid) || (o.topup>0 && !o.topupPaid);
+}
+async function changeGroupArchive(){
+  if(!canChangeOrders())return;
+  const group=$("groupFilter").value;
+  const orders=getSelectedGroupOrders();
+  if(!orders.length)return;
+  const restore=$("archiveView").value==="archived";
+  const verb=restore?"重新開啟":"結案";
+  const unfinished=restore?0:orders.filter(openTasks).length;
+  const warning=unfinished?"\n\n注意：其中 "+unfinished+" 筆仍有款項、購買確認或到貨待處理。":"";
+  if(!confirm(verb+"「"+group+"」的 "+orders.length+" 筆訂單？這會包含整團，不受其他篩選影響。\n"
+      +(restore?"訂單會回到「進行中」。":"資料會保留在「已結案」，可重新開啟。")+warning))return;
+  setBusy(true);
+  setSyncStatus("正在"+verb+"…");
+  const stamp=restore?"":new Date().toISOString();
+  let done=0;
+  let firstError="";
+  try{
+    for(let i=0;i<orders.length;i+=8){
+      await Promise.all(orders.slice(i,i+8).map(async order=>{
+        try{
+          const previous=savedRows.get(order.id);
+          if(!previous || previous.dbId==null)throw new Error("有訂單尚未同步");
+          const items=previous.productText==null || previous.productText==="" ? [] : JSON.parse(previous.productText);
+          if(!Array.isArray(items))throw new Error("訂單商品格式無法辨識");
+          if(items.length===0)items.push(createProduct());
+          if(!items[0] || typeof items[0]!=="object" || Array.isArray(items[0]))throw new Error("訂單商品格式無法辨識");
+          if(restore)delete items[0].aboArchivedAt;
+          else items[0].aboArchivedAt=stamp;
+          const newText=JSON.stringify(items), updatedAt=new Date().toISOString();
+          let q=supabaseClient.from(TABLE_NAME).update({"商品明細":newText,"更新時間":updatedAt}).eq("id",previous.dbId);
+          for(const [column,value] of [["更新時間",previous.updatedAt],["開團名稱",previous.groupName]]){
+            q=value==null?q.is(column,null):q.eq(column,value);
+          }
+          const {data,error}=await q.select("id,商品明細,開團名稱,更新時間");
+          if(error)throw error;
+          if(data?.length!==1)throw new Error("有訂單可能已被其他人修改或沒有修改權限");
+          rememberRow(order,data[0]);
+          order.archivedAt=stamp;
+          selectedOrderIds.delete(order.id);
+          done++;
+        }catch(e){if(!firstError)firstError=formatError(e);}
+      }));
+    }
+    localBackup();updateStats();updateGroupFilter();renderTable();
+    const message=verb+"完成 "+done+"／"+orders.length+" 筆";
+    setSyncStatus(firstError?message+"｜"+firstError:message,Boolean(firstError));
+    if(firstError)alert(message+"。\n未確認成功的訂單未在此畫面變更；請重新整理核對後再試。\n"+firstError);
+  }finally{setBusy(false);}
+}
+async function deleteOrders(orders){
+  if(!canChangeOrders()||!orders.length)return;
+  const preview=orders.slice(0,8).map(o=>"・"+(o.groupName||"未命名開團")+"／"+(o.buyerName||"未填姓名")).join("\n");
+  const more=orders.length>8?"\n另有 "+(orders.length-8)+" 筆。":"";
+  if(!confirm("永久刪除以下 "+orders.length+" 筆訂單？\n"+preview+more
+    +"\n\n刪除會同步到雲端，無法直接復原；只想整理列表，請用結案。"))return;
+  setBusy(true);
+  setSyncStatus("正在刪除訂單…");
+  const deleted=new Set();
+  let firstError="";
+  try{
+    for(let i=0;i<orders.length;i+=8){
+      await Promise.all(orders.slice(i,i+8).map(async order=>{
+        try{
+          const previous=savedRows.get(order.id);
+          if(!previous || previous.dbId==null)throw new Error("有訂單尚未同步，未刪除");
+          let q=supabaseClient.from(TABLE_NAME).delete().eq("id",previous.dbId);
+          for(const [column,value] of [["更新時間",previous.updatedAt],["開團名稱",previous.groupName]]){
+            q=value==null?q.is(column,null):q.eq(column,value);
+          }
+          const {data,error}=await q.select("id");
+          if(error)throw error;
+          if(data?.length!==1 || String(data[0].id)!==String(previous.dbId))throw new Error("有訂單可能已在其他裝置修改、已刪除，或沒有刪除權限");
+          deleted.add(order.id);
+        }catch(e){if(!firstError)firstError=formatError(e);}
+      }));
+    }
+  }catch(e){if(!firstError)firstError=formatError(e);}
+  finally{
+    orderList=orderList.filter(o=>!deleted.has(o.id));
+    for(const id of deleted){selectedOrderIds.delete(id);savedRows.delete(id);}
+    localBackup();updateStats();updateGroupFilter();renderTable();setBusy(false);
+    const message="已刪除並同步 "+deleted.size+"／"+orders.length+" 筆";
+    const incomplete=deleted.size!==orders.length;
+    setSyncStatus(incomplete?message+"｜請重新整理核對":message,incomplete);
+    if(incomplete)alert(message+"。請重新整理後確認剩餘訂單。"+(firstError?"\n"+firstError:""));
+  }
 }
 function updateStats(){
   let totalAmount=0,unpaidAmount=0,topupAmount=0;
-  orderList.forEach(o=>{const amount=Number(o.amount)||0;totalAmount+=amount;topupAmount+=Number(o.topup)||0;if(!o.isPaid)unpaidAmount+=amount;});
-  $("totalOrders").innerText=orderList.length;
+  const scoped=getViewOrders();
+  scoped.forEach(o=>{const amount=Number(o.amount)||0;totalAmount+=amount;topupAmount+=Number(o.topup)||0;if(!o.isPaid)unpaidAmount+=amount;});
+  $("totalOrders").innerText=scoped.length;
   $("totalAmount").innerText="$"+totalAmount.toLocaleString();
   $("unpaidAmount").innerText="$"+unpaidAmount.toLocaleString();
   $("topupAmount").innerText="$"+topupAmount.toLocaleString();
 }
 function updateGroupFilter(){
   const current=$("groupFilter").value;const groups=new Set();
-  orderList.forEach(o=>{const g=String(o.groupName||"").trim();if(g)groups.add(g);});
+  getViewOrders().forEach(o=>{const g=groupKey(o);if(g)groups.add(g);});
   $("groupFilter").innerHTML='<option value="">📦 全部開團</option>';
   Array.from(groups).sort((a,b)=>a.localeCompare(b,"zh-Hant")).forEach(g=>{const op=document.createElement("option");op.value=g;op.textContent=g;if(g===current)op.selected=true;$("groupFilter").appendChild(op);});
 }
@@ -231,10 +363,10 @@ function isOrderFullyArrived(products){
 }
 function getVisibleOrders(){
   const keyword=$("searchInput").value.toLowerCase().trim(),group=$("groupFilter").value,payment=$("paymentFilter").value,arrival=$("arrivalFilter").value,purchase=$("purchaseFilter").value;
-  return orderList.filter(o=>{
+  return getViewOrders().filter(o=>{
     const search=[o.buyerName,o.groupName,o.note,...(o.products||[]).map(p=>p.name)].join(" ").toLowerCase();
     const products=o.products||[],allArrived=isOrderFullyArrived(products);
-    return (!keyword||search.includes(keyword))&&(!group||o.groupName===group)&&(!payment||(payment==="paid"?o.isPaid===true:o.isPaid!==true))&&(!arrival||(arrival==="arrived"?allArrived:!allArrived))&&(!purchase||(purchase==="bought"?products.length>0&&products.every(p=>p.purchaseStatus==="bought"):products.some(p=>(p.purchaseStatus||"pending")===purchase)));
+    return (!keyword||search.includes(keyword))&&(!group||groupKey(o)===group)&&(!payment||(payment==="paid"?o.isPaid===true:o.isPaid!==true))&&(!arrival||(arrival==="arrived"?allArrived:!allArrived))&&(!purchase||(purchase==="bought"?products.length>0&&products.every(p=>p.purchaseStatus==="bought"):products.some(p=>(p.purchaseStatus||"pending")===purchase)));
   });
 }
 function renderTable(){
@@ -287,16 +419,31 @@ function renderTable(){
       <td><textarea class="note-input" placeholder="備註" data-action="field" data-field="note" data-id="${escapeHTML(order.id)}">${escapeHTML(order.note)}</textarea></td>`;
     body.appendChild(tr);
   });
+  if($("archiveView").value==="archived"){
+    body.querySelectorAll('input:not(.row-select),select,textarea,button').forEach(el=>{el.disabled=true;});
+  }
   updateSelectVisibleCheckbox();
 }
 
-function getSelectedOrders(){return orderList.filter(o=>selectedOrderIds.has(o.id));}
+function getSelectedOrders(){return getVisibleOrders().filter(o=>selectedOrderIds.has(o.id));}
 function updateSelectVisibleCheckbox(){
   const checkbox=$("selectVisibleOrders");if(!checkbox)return;
   const visible=getVisibleOrders();
   const count=visible.filter(o=>selectedOrderIds.has(o.id)).length;
   checkbox.checked=visible.length>0&&count===visible.length;
   checkbox.indeterminate=count>0&&count<visible.length;
+  checkbox.disabled=isBusy||!visible.length;
+  const hidden=selectedOrderIds.size-count;
+  $("selectedScope").textContent="目前畫面勾選 "+count+" 筆"+(hidden>0?"（另外 "+hidden+" 筆不在畫面，不會匯出、列印或批次刪除）":"");
+  $("clearSelectionBtn").disabled=isBusy||!selectedOrderIds.size;
+  $("deleteSelectedBtn").disabled=!canChangeOrders()||!count;
+  $("exportSelectedTxtBtn").disabled=isBusy||!count;
+  $("printSelectedBtn").disabled=isBusy||!count;
+  const groupOrders=getSelectedGroupOrders();
+  const archived=$("archiveView").value==="archived", label=archived?"重新開啟":"結案";
+  $("archiveGroupBtn").disabled=!canChangeOrders()||!groupOrders.length;
+  $("archiveGroupBtn").textContent=groupOrders.length?label+"整團（"+groupOrders.length+" 筆）":label+"選定開團";
+  $("archiveHelp").textContent=archived?"已結案的訂單仍可搜尋、匯出；需要修改時，先重新開啟整團。":"選擇開團名稱後，就能封存整團；資料不會刪除。";
 }
 function selectedOrdersText(orders){
   return orders.map(o=>{
@@ -334,6 +481,7 @@ async function addOrder(){
   if(isBusy)return;
   const o=createOrder();
   orderList.unshift(o);
+  $("archiveView").value="active";
   // 新增訂單時清除篩選，確保新訂單不會被隱藏。
   $("searchInput").value="";
   $("groupFilter").value="";
@@ -347,10 +495,8 @@ async function addOrder(){
   await saveOrder(o);
 }
 async function deleteOrder(id){
-  const o=getOrder(id);if(!o)return;
-  if(!confirm(`確定要刪除 ${o.buyerName?`「${o.buyerName}」`:"這筆訂單"} 嗎？\n\n刪除後會同步刪除所有人的雲端資料。`))return;
-  try{setSyncStatus("正在刪除訂單…");await deleteCloudOrder(id);orderList=orderList.filter(x=>x.id!==id);selectedOrderIds.delete(id);localBackup();updateStats();updateGroupFilter();renderTable();setSyncStatus("已刪除並同步");}
-  catch(e){alert("刪除失敗："+formatError(e));setSyncStatus("刪除失敗："+formatError(e),true);}
+  const o=getVisibleOrders().find(item=>item.id===id);
+  if(o)await deleteOrders([o]);
 }
 async function addProduct(id){const o=getOrder(id);if(!o)return;o.products.push(createProduct());renderTable();await saveOrder(o);}
 async function updateProduct(id,index,field,value){
@@ -430,7 +576,7 @@ async function resetAll(){
   try{
     const {error}=await supabaseClient.from(TABLE_NAME).delete().not("id","is",null);
     if(error)throw error;
-    orderList=[];selectedOrderIds.clear();localBackup();updateStats();updateGroupFilter();renderTable();setSyncStatus("雲端訂單已清空");
+    orderList=[];savedRows.clear();selectedOrderIds.clear();localBackup();updateStats();updateGroupFilter();renderTable();setSyncStatus("雲端訂單已清空");
   }catch(e){alert("清空失敗："+formatError(e));setSyncStatus("清空失敗："+formatError(e),true);}
   finally{setBusy(false);}
 }
@@ -453,7 +599,7 @@ async function enterApp(user){
 }
 async function logout(){
   try{await supabaseClient.auth.signOut();}catch(e){alert("登出時發生問題："+formatError(e));}
-  currentUser=null;cloudReady=false;orderList=[];selectedOrderIds.clear();appSection.classList.add("hidden");loginSection.classList.remove("hidden");$("passwordInput").value="";$("loginStatus").classList.add("hidden");
+  currentUser=null;cloudReady=false;orderList=[];savedRows.clear();selectedOrderIds.clear();$("archiveView").value="active";appSection.classList.add("hidden");loginSection.classList.remove("hidden");$("passwordInput").value="";$("loginStatus").classList.add("hidden");
 }
 function wireEvents(){
   $("loginBtn").addEventListener("click",login);
@@ -461,6 +607,14 @@ function wireEvents(){
   $("logoutBtn").addEventListener("click",logout);
   $("addOrderBtn").addEventListener("click",addOrder);
   ["searchInput","groupFilter","paymentFilter","arrivalFilter","purchaseFilter"].forEach(id=>$(id).addEventListener(id==="searchInput"?"input":"change",renderTable));
+  $("archiveView").addEventListener("change",()=>{
+    selectedOrderIds.clear();
+    $("groupFilter").value="";
+    updateStats();updateGroupFilter();clearFilters();
+  });
+  $("archiveGroupBtn").addEventListener("click",changeGroupArchive);
+  $("deleteSelectedBtn").addEventListener("click",()=>deleteOrders(getSelectedOrders()));
+  $("clearSelectionBtn").addEventListener("click",()=>{selectedOrderIds.clear();renderTable();});
   $("clearFilterBtn").addEventListener("click",clearFilters);
   $("exportCsvBtn").addEventListener("click",exportData);
   $("exportSelectedTxtBtn").addEventListener("click",downloadTextFile);
@@ -476,7 +630,9 @@ function wireEvents(){
   $("mergeFile").addEventListener("change",async function(){const f=this.files[0];this.value="";await mergeJsonToCloud(f);});
   // 將同一張表內的操作用事件委派處理，避免每次重繪都重綁
   $("orderTableBody").addEventListener("change",async e=>{
+    if(isBusy)return;
     const el=e.target,action=el.dataset.action,id=el.dataset.id,index=Number(el.dataset.index);
+    if(action!=="select-order" && $("archiveView").value==="archived")return;
     if(action==="select-order"){if(el.checked)selectedOrderIds.add(id);else selectedOrderIds.delete(id);updateSelectVisibleCheckbox();}
     else if(action==="field")await updateField(id,el.dataset.field,el.value);
     else if(action==="product-field")await updateProduct(id,index,el.dataset.field,el.value);
@@ -484,6 +640,7 @@ function wireEvents(){
   });
   $("orderTableBody").addEventListener("click",async e=>{
     const el=e.target.closest("[data-action]");if(!el)return;
+    if(isBusy || $("archiveView").value==="archived")return;
     const {action,id}=el.dataset,index=Number(el.dataset.index);
     if(action==="delete-order")await deleteOrder(id);
     else if(action==="add-product")await addProduct(id);

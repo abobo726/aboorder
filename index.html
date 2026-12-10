@@ -59,7 +59,7 @@ td{padding:10px;border-bottom:1px solid #eee;vertical-align:top}tr:hover td{back
     </div>
     <div class="stats">
       <div class="stat"><div class="stat-label">📦 訂單數</div><div id="totalOrders" class="stat-number">0</div></div>
-      <div class="stat"><div class="stat-label">💰 總金額</div><div id="totalAmount" class="stat-number">$0</div></div>
+      <div class="stat"><div class="stat-label">💰 已買到首款總額</div><div id="totalAmount" class="stat-number">$0</div></div>
       <div class="stat"><div class="stat-label">💵 未收款</div><div id="unpaidAmount" class="stat-number">$0</div></div>
       <div class="stat"><div class="stat-label">🧾 二補</div><div id="topupAmount" class="stat-number">$0</div></div>
     </div>
@@ -77,13 +77,14 @@ td{padding:10px;border-bottom:1px solid #eee;vertical-align:top}tr:hover td{back
       <span class="small-help" id="archiveHelp">選擇開團名稱後，就能封存整團；資料不會刪除。</span>
     </div>
     <div class="table-box"><div class="table-scroll"><table>
-      <thead><tr><th style="width:48px;text-align:center"><input id="selectVisibleOrders" type="checkbox" title="全選目前篩選結果"></th><th style="width:60px;text-align:center">操作</th><th>開團名稱</th><th>買家姓名</th><th>商品明細<br><small style="font-weight:normal;color:#888">購買狀態與到貨可分別設定</small></th><th>首款商品總額（自動）</th><th>首款收款狀態</th><th>二補／尾款明細（到貨後收）</th><th>物流方式</th><th>備註說明</th></tr></thead>
+      <thead><tr><th style="width:48px;text-align:center"><input id="selectVisibleOrders" type="checkbox" title="全選目前篩選結果"></th><th style="width:60px;text-align:center">操作</th><th>開團名稱</th><th>買家姓名</th><th>商品明細<br><small style="font-weight:normal;color:#888">購買狀態與到貨可分別設定</small></th><th>首款應收／預估報價</th><th>首款收款狀態</th><th>二補／尾款明細（到貨後收）</th><th>物流方式</th><th>備註說明</th></tr></thead>
       <tbody id="orderTableBody"></tbody>
     </table></div></div>
     <div class="bottom-buttons">
       <span id="selectedScope" class="small-help" aria-live="polite">目前畫面勾選 0 筆</span>
       <button id="clearSelectionBtn" type="button" class="btn btn-gray" disabled>取消所有勾選</button>
       <button id="deleteSelectedBtn" type="button" class="btn btn-red" disabled>刪除畫面勾選的訂單</button>
+      <button id="exportSelectedQuoteBtn" type="button" class="btn btn-blue" disabled>💬 匯出報價 TXT</button>
       <button id="exportSelectedTxtBtn" type="button" class="btn btn-blue">📝 匯出選取訂單 TXT</button>
       <button id="printSelectedBtn" type="button" class="btn btn-green">🖨️ 列印選取出貨明細</button>
       <button id="exportCsvBtn" type="button" class="btn btn-gray">📥 匯出資料備份</button>
@@ -136,6 +137,27 @@ function calculateTopup(order){return (order.products||[]).reduce((sum,p)=>sum+(
 function refreshTopup(order){order.topup=calculateTopup(order);}
 function productPricesComplete(order){return (order.products||[]).filter(p=>p.purchaseStatus==="bought").every(p=>p.unitPrice!==null&&p.unitPrice!==undefined&&p.unitPrice!=="");}
 function calculateOrderAmount(order){return (order.products||[]).reduce((sum,p)=>sum+(p.purchaseStatus==="bought"?(Number(p.quantity)||1)*(p.unitPrice===null||p.unitPrice===undefined||p.unitPrice===""?0:Number(p.unitPrice)||0):0),0);}
+function getQuote(order){
+  const items=(order.products||[]).filter(p=>p.purchaseStatus!=="missing");
+  let subtotal=0,unpriced=0,pending=0,priced=0;
+  for(const p of items){
+    const line=quoteLineAmount(p);
+    if(line===null)unpriced++;else{subtotal+=line;priced++;}
+    if(p.purchaseStatus==="pending")pending++;
+  }
+  return {items,subtotal,unpriced,pending,priced};
+}
+function quoteLineAmount(p){
+  if(p.unitPrice===null||p.unitPrice===undefined||p.unitPrice==="")return null;
+  const unit=Number(p.unitPrice);
+  return Number.isFinite(unit)&&unit>=0 ? (Number(p.quantity)||1)*unit : null;
+}
+function quoteTotalText(q){
+  if(!q.items.length)return "無可報價商品（缺貨不計）";
+  if(!q.priced)return "預估報價：待填單價";
+  return q.unpriced ? "已填價小計：$"+q.subtotal.toLocaleString()+"（"+q.unpriced+" 項待填單價，非完整報價）"
+    : "預估報價：$"+q.subtotal.toLocaleString();
+}
 function createOrder(){return {id:"o_"+Date.now()+"_"+Math.random().toString(36).substring(2,8),groupName:"",buyerName:"",products:[createProduct()],amount:0,isPaid:false,topup:0,topupPaid:false,shipMethod:"7-11",shipCode:"",note:""};}
 function normalizeOrder(order){
   const safe = {...order};
@@ -375,9 +397,10 @@ function renderTable(){
   if(!filtered.length){body.innerHTML='<tr><td colspan="10" class="empty">📭 目前沒有符合條件的訂單資料。</td></tr>';updateSelectVisibleCheckbox();return;}
   filtered.forEach(order=>{
     const tr=document.createElement("tr");
+    const quote=getQuote(order);
     let productHTML='<div class="products"><div class="purchase-legend">購買狀態：⏳ 未確認 ／ ✅ 已買到 ／ ❌ 缺貨　｜　只有已買到才計入首款與二補；左邊方框代表「已到貨」</div>';
     (order.products||[]).forEach((p,i)=>{
-      const lineTotal=p.purchaseStatus!=="bought"?0:p.unitPrice===null?null:(Number(p.quantity)||1)*(Number(p.unitPrice)||0);
+      const lineTotal=quoteLineAmount(p);
       const shippingTotal=p.purchaseStatus==="bought"?(Number(p.quantity)||1)*(Number(p.topupUnit)||0):0;
       productHTML+=`<div class="product-item ${p.purchaseStatus==="missing"?"missing-item":p.purchaseStatus==="bought"?"bought-item":""}">
         <input type="checkbox" class="product-check" ${p.isArrived?"checked":""} ${p.purchaseStatus==="missing"?"disabled title=\"缺貨商品不可勾選到貨\"":""} aria-label="商品到貨" data-action="toggle-arrived" data-id="${escapeHTML(order.id)}" data-index="${i}">
@@ -389,7 +412,7 @@ function renderTable(){
         <input type="text" class="product-name ${p.isArrived?"arrived":""}" value="${escapeHTML(p.name)}" placeholder="商品名稱" data-action="product-field" data-field="name" data-id="${escapeHTML(order.id)}" data-index="${i}">
         <span style="font-size:12px;color:#777">數量</span><input type="number" class="quantity" value="${Number(p.quantity)||1}" min="1" data-action="product-field" data-field="quantity" data-id="${escapeHTML(order.id)}" data-index="${i}">
         <span style="font-size:12px;color:#777">單價</span><input type="number" class="unit-price" value="${p.unitPrice===null?"":Number(p.unitPrice)}" min="0" placeholder="未填" data-action="product-field" data-field="unitPrice" data-id="${escapeHTML(order.id)}" data-index="${i}">
-        <span class="product-subtotal">首款計入：${p.purchaseStatus!=="bought"?"$0（尚未買到）":lineTotal===null?"待填單價":"$"+lineTotal.toLocaleString()}</span>
+        <span class="product-subtotal">${p.purchaseStatus==="missing"?"缺貨，不計入":(p.purchaseStatus==="bought"?"首款計入：":"報價小計：")+(lineTotal===null?"待填單價":"$"+lineTotal.toLocaleString())}</span>
         <button type="button" class="delete-product" title="刪除此商品" data-action="remove-product" data-id="${escapeHTML(order.id)}" data-index="${i}">×</button>
       </div>`;
     });
@@ -410,7 +433,8 @@ function renderTable(){
       <td><input type="text" class="group-input" value="${escapeHTML(order.groupName)}" placeholder="開團名稱" data-action="field" data-field="groupName" data-id="${escapeHTML(order.id)}"></td>
       <td><input type="text" class="name-input" value="${escapeHTML(order.buyerName)}" placeholder="姓名" data-action="field" data-field="buyerName" data-id="${escapeHTML(order.id)}"></td>
       <td>${productHTML}</td>
-      <td><strong>$${(Number(order.amount)||0).toLocaleString()}</strong>${productPricesComplete(order)?"":'<div style="font-size:11px;color:#b45309;margin-top:4px">部分已買到商品單價待補齊</div>'}</td>
+      <td><strong>首款應收：$${(Number(order.amount)||0).toLocaleString()}</strong>${productPricesComplete(order)?"":'<div style="font-size:11px;color:#b45309;margin-top:4px">部分已買到商品單價待補齊</div>'}
+      ${quote.pending?`<div style="margin-top:6px;color:#1d4ed8;font-weight:700" class="order-quote">${quoteTotalText(quote)}</div><small class="small-help">含未確認商品，不含二補</small>`:""}</td>
       <td><select class="method-select" data-action="field" data-field="isPaid" data-id="${escapeHTML(order.id)}">
         <option value="false" ${!order.isPaid?"selected":""}>⬜ 未收款</option><option value="true" ${order.isPaid?"selected":""}>☑️ 已收款</option></select></td>
       <td>${topupHTML}<div style="margin-top:8px"><strong>二補應收：$${(Number(order.topup)||0).toLocaleString()}</strong></div><div style="margin-top:8px;font-size:12px">二補收款狀態</div><select class="method-select" style="width:125px" data-action="field" data-field="topupPaid" data-id="${escapeHTML(order.id)}"><option value="false" ${!order.topupPaid?"selected":""}>⬜ 二補未收</option><option value="true" ${order.topupPaid?"selected":""}>☑️ 二補已收</option></select></td>
@@ -438,6 +462,7 @@ function updateSelectVisibleCheckbox(){
   $("clearSelectionBtn").disabled=isBusy||!selectedOrderIds.size;
   $("deleteSelectedBtn").disabled=!canChangeOrders()||!count;
   $("exportSelectedTxtBtn").disabled=isBusy||!count;
+  $("exportSelectedQuoteBtn").disabled=isBusy||!count;
   $("printSelectedBtn").disabled=isBusy||!count;
   const groupOrders=getSelectedGroupOrders();
   const archived=$("archiveView").value==="archived", label=archived?"重新開啟":"結案";
@@ -451,12 +476,34 @@ function selectedOrdersText(orders){
     return `【買家：${o.buyerName||"未填姓名"}】\n開團：${o.groupName||"未命名開團"}\n商品：\n${products}\n總金額：$${(Number(o.amount)||0).toLocaleString()}\n首款狀態：${o.isPaid?"已收款":"未收款"}\n二補狀態：${o.topupPaid?"已收款":"未收款"}\n二補金額：$${(Number(o.topup)||0).toLocaleString()}\n物流方式：${o.shipMethod||"未指定"}\n備註：${o.note||"無"}`;
   }).join("\n\n------------------------------\n\n");
 }
+function selectedQuoteText(orders){
+  return orders.map(o=>{
+    const q=getQuote(o);
+    const lines=q.items.map(p=>{
+      const line=quoteLineAmount(p);
+      const state=p.purchaseStatus==="pending"?"（購買未確認）":"";
+      return "・"+(p.name||"（未填商品）")+" × "+(Number(p.quantity)||1)+"："+
+        (line===null?"待填單價":"$"+line.toLocaleString())+state;
+    });
+    return ["【"+(o.buyerName||"未填姓名")+"】",o.groupName||"未命名開團",
+      ...lines,quoteTotalText(q),"此為商品報價，不含二補；沙漏品項以實際買到為準。"].join("\n");
+  }).join("\n\n------------------------------\n\n");
+}
+function downloadQuoteFile(){
+  const orders=getSelectedOrders();
+  if(isBusy||!orders.length){alert("請先勾選畫面中的訂單。");return;}
+  const content="\uFEFF商品報價｜共 "+orders.length+" 筆訂單\n\n"+selectedQuoteText(orders);
+  saveOrderText(content,"商品報價");
+}
 function downloadTextFile(){
   const orders=getSelectedOrders();if(!orders.length){alert("請先勾選要匯出的訂單。");return;}
   const content="\uFEFF📦 訂單通知明細\n匯出日期："+new Date().toLocaleDateString("zh-TW")+"\n共 "+orders.length+" 筆訂單\n\n"+selectedOrdersText(orders);
+  saveOrderText(content,"選取訂單明細");
+}
+function saveOrderText(content,filename){
   const blob=new Blob([content],{type:"text/plain;charset=utf-8"}),url=URL.createObjectURL(blob),a=document.createElement("a");
   const d=new Date(),date=d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");
-  a.href=url;a.download=`選取訂單明細_${date}.txt`;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  a.href=url;a.download=`${filename}_${date}.txt`;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 function printSelectedOrders(){
   const orders=getSelectedOrders();if(!orders.length){alert("請先勾選要列印的訂單。");return;}
@@ -618,6 +665,7 @@ function wireEvents(){
   $("clearFilterBtn").addEventListener("click",clearFilters);
   $("exportCsvBtn").addEventListener("click",exportData);
   $("exportSelectedTxtBtn").addEventListener("click",downloadTextFile);
+  $("exportSelectedQuoteBtn").addEventListener("click",downloadQuoteFile);
   $("printSelectedBtn").addEventListener("click",printSelectedOrders);
   $("selectVisibleOrders").addEventListener("change",e=>{
     const visible=getVisibleOrders();
@@ -664,3 +712,4 @@ init();
 </script>
 </body>
 </html>
+
